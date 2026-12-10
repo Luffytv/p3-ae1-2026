@@ -1,0 +1,35 @@
+# Loki local del RF-2.2: guarda los logs del worker de M2 que le manda el Alloy del RF-2.2.
+# Lo consulta el Grafana local (http://localhost:3002). Un solo proceso, datos en el volumen m2_rf22_loki_data.
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+  log_level: warn
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+
+schema_config:
+  configs:
+    - from: 2024-01-01
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+limits_config:
+  retention_period: 168h
+
+analytics:
+  reporting_enabled: false

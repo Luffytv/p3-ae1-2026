@@ -1,0 +1,4 @@
+# Prometheus local de RF-2.2: no lee a nadie por su cuenta, recibe lo que manda el Alloy de RF-2.2
+# (remote write). Lo consulta el Grafana local (http://localhost:3002).
+global:
+  scrape_interval: 15s

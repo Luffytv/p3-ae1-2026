@@ -5,6 +5,7 @@ import {
 } from '../direccionesApi'
 import type { Direccion, Sugerencias, TipoDireccion } from '../direccionesApi'
 import { FlowError } from '../rideFlowApi'
+import { searchPlaces } from '../places'
 import './RideFlow.css'
 
 // RF-2.2: el cliente administra sus direcciones favoritas y ve las que usó en sus últimos viajes.
@@ -62,6 +63,14 @@ export default function MisDirecciones({ token, onBack }: { token: string; onBac
         if (encontrada?.latitud != null && encontrada.longitud != null) coordenadas = { latitud: encontrada.latitud, longitud: encontrada.longitud }
       } catch (e) {
         if (e instanceof FlowError && e.status === 401) throw e
+      }
+      // Si M4 no la encontró, se prueba con OpenStreetMap (el mismo buscador del planificador de viaje),
+      // así la favorita queda con coordenadas y aparece al pedir un viaje.
+      if (coordenadas.latitud === undefined) {
+        try {
+          const [lugar] = await searchPlaces(texto)
+          if (lugar) coordenadas = { latitud: lugar.latitude, longitud: lugar.longitude }
+        } catch { /* se guarda solo con el texto */ }
       }
       await guardarFavorita(token, { tipo: form.tipo, direccion: texto, ...(form.etiqueta.trim() && { etiqueta: form.etiqueta.trim() }), ...coordenadas })
       setForm(vacio)

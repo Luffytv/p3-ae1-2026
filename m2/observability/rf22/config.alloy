@@ -1,0 +1,178 @@
+// Alloy propio de RF-2.2 (Direcciones frecuentes) para el stack integrado de la raíz.
+// Lee las métricas de M2 (las dos réplicas y el worker), deja SOLO las de RF-2.2 y las manda:
+//   - a la cuenta de Grafana Cloud de RF-2.2 (GRAFANA_CLOUD_RF22_* en el .env de la raíz), y
+//   - a un Prometheus local (m2-prometheus-rf22), que ve el Grafana local (http://localhost:3002).
+// También junta los LOGS del worker de M2 (eventos del RF-2.2) y los manda a Loki (local y Grafana Cloud).
+// Lo levanta m2/compose.rf22.yml. No toca el Alloy de M2 (observability/alloy/config.alloy).
+
+// 1. Objetivos: cada réplica de la API (puerto 3000) y el worker (puerto 9464, solo /metrics).
+//    Se lee cada réplica y no el gateway: por el gateway cada lectura caería en una réplica
+//    distinta y los contadores se mezclarían.
+discovery.dns "api" {
+  names            = ["m2-api-1", "m2-api-2"]
+  type             = "A"
+  port             = 3000
+  refresh_interval = "15s"
+}
+
+discovery.dns "worker" {
+  names            = ["m2-worker"]
+  type             = "A"
+  port             = 9464
+  refresh_interval = "15s"
+}
+
+discovery.relabel "objetivos" {
+  targets = array.concat(discovery.dns.api.targets, discovery.dns.worker.targets)
+
+  rule {
+    source_labels = ["__meta_dns_name"]
+    target_label  = "instance"
+  }
+  rule {
+    target_label = "job"
+    replacement  = "m2-clientes"
+  }
+}
+
+prometheus.scrape "m2" {
+  targets         = discovery.relabel.objetivos.output
+  metrics_path    = "/metrics"
+  scrape_interval = "15s"
+  forward_to      = [prometheus.relabel.rf22.receiver]
+}
+
+// 2. Resultados de k6 (el servicio k6-rf22 escribe acá).
+prometheus.receive_http "k6" {
+  http {
+    listen_address = "0.0.0.0"
+    listen_port    = 9999
+  }
+  forward_to = [prometheus.relabel.rf22.receiver]
+}
+
+// 3. Filtro: solo lo de RF-2.2.
+//    - métricas HTTP de sus rutas (/api/v1/direcciones… y /api/v1/geocodificacion);
+//    - métricas de negocio de RF-2.2: direcciones, geocodificación, mensajería y outbox;
+//    - estado de las dependencias de M2, "up" y k6.
+//    Se compara "nombre;ruta" en una sola regla porque varias reglas keep se encadenan con Y.
+prometheus.relabel "rf22" {
+  rule {
+    source_labels = ["__name__", "route"]
+    separator     = ";"
+    regex         = "m2_http_.*;/api/v1/(direcciones|geocodificacion).*|(m2_direcciones_|m2_geocodificacion_|m2_mensajes_|m2_outbox_|m2_circuit_state|k6_).*;.*|up;.*"
+    action        = "keep"
+  }
+  rule {
+    target_label = "modulo"
+    replacement  = "m2"
+  }
+  // Máquina que envía. Si dos compus mandan a la misma cuenta, sus series no se pisan.
+  rule {
+    target_label = "origen"
+    replacement  = coalesce(sys.env("M2_ORIGEN"), constants.hostname)
+  }
+  forward_to = [
+    prometheus.remote_write.grafana_cloud_rf22.receiver,
+    prometheus.remote_write.local.receiver,
+  ]
+}
+
+// 4. Cuenta de Grafana Cloud de RF-2.2. Sin credenciales (o sin internet) falla y reintenta;
+//    no frena al resto: el Prometheus local recibe igual.
+prometheus.remote_write "grafana_cloud_rf22" {
+  endpoint {
+    url = coalesce(sys.env("GRAFANA_CLOUD_RF22_PROM_URL"), "http://grafana-cloud-rf22-sin-configurar.invalid/api/prom/push")
+
+    basic_auth {
+      username = coalesce(sys.env("GRAFANA_CLOUD_RF22_PROM_USER"), "sin-configurar")
+      password = coalesce(sys.env("GRAFANA_CLOUD_RF22_API_KEY"), "sin-configurar")
+    }
+  }
+}
+
+// 5. Respaldo local: anda sin internet y sin cuenta de Grafana Cloud.
+prometheus.remote_write "local" {
+  endpoint {
+    url = coalesce(sys.env("RF22_PROMETHEUS_URL"), "http://m2-prometheus-rf22:9090/api/v1/write")
+  }
+}
+
+// ───────────────────────────── LOGS ─────────────────────────────
+// 6. Logs de los contenedores de M2 (las dos réplicas y el worker), leídos de Docker.
+//    M2 escribe un JSON por línea (pino). Del RF-2.2 se quedan los eventos del worker:
+//    message_processed / message_retry / message_dead_letter / message_invalid_contract (viajes de M6)
+//    y outbox_published de FavoriteAddressChanged.v1 (avisos a M8).
+discovery.docker "contenedores" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "15s"
+}
+
+discovery.relabel "logs_m2" {
+  targets = discovery.docker.contenedores.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    regex         = "m2-(api-1|api-2|worker)"
+    action        = "keep"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "instance"
+  }
+}
+
+loki.source.docker "m2" {
+  host           = "unix:///var/run/docker.sock"
+  targets        = discovery.relabel.logs_m2.output
+  relabel_rules  = discovery.relabel.logs_m2.rules
+  labels         = {job = "m2-rf22", modulo = "m2"}
+  forward_to     = [loki.process.rf22.receiver]
+}
+
+// 7. Filtro de logs: solo los eventos del RF-2.2, con su nivel (info / warn / error).
+loki.process "rf22" {
+  stage.json {
+    expressions = {event = "event", type = "type", nivel_pino = "level"}
+  }
+  stage.labels {
+    values = {event = "", type = ""}
+  }
+  stage.match {
+    selector = "{event!~\"message_processed|message_retry|message_dead_letter|message_invalid_contract|outbox_published\"}"
+    action   = "drop"
+  }
+  stage.match {
+    selector = "{event=\"outbox_published\", type!=\"FavoriteAddressChanged.v1\"}"
+    action   = "drop"
+  }
+  stage.template {
+    source   = "level"
+    template = "{{ if eq .nivel_pino \"50\" }}error{{ else if eq .nivel_pino \"40\" }}warn{{ else }}info{{ end }}"
+  }
+  stage.labels {
+    values = {level = ""}
+  }
+  stage.static_labels {
+    values = {origen = coalesce(sys.env("M2_ORIGEN"), constants.hostname)}
+  }
+  forward_to = [loki.write.local.receiver, loki.write.grafana_cloud_rf22.receiver]
+}
+
+// 8. Destinos de los logs: Loki local (siempre) y Grafana Cloud (si están las variables).
+loki.write "local" {
+  endpoint {
+    url = coalesce(sys.env("RF22_LOKI_URL"), "http://m2-loki-rf22:3100/loki/api/v1/push")
+  }
+}
+
+loki.write "grafana_cloud_rf22" {
+  endpoint {
+    url = coalesce(sys.env("GRAFANA_CLOUD_RF22_LOKI_URL"), "http://grafana-cloud-rf22-sin-configurar.invalid/loki/api/v1/push")
+
+    basic_auth {
+      username = coalesce(sys.env("GRAFANA_CLOUD_RF22_LOKI_USER"), "sin-configurar")
+      password = coalesce(sys.env("GRAFANA_CLOUD_RF22_API_KEY"), "sin-configurar")
+    }
+  }
+}

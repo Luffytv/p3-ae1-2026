@@ -1,0 +1,482 @@
+{
+  "title": "M2 · RF-2.2 Direcciones frecuentes",
+  "uid": "m2-rf22",
+  "description": "Cuenta aparte de RF-2.2 (Direcciones frecuentes): tráfico, errores y latencia de sus rutas, dependencias, métricas de negocio y resultados de k6. Fuente: Alloy → Grafana Cloud (GRAFANA_CLOUD_RF22_*).",
+  "tags": [
+    "clientes",
+    "k6",
+    "m2",
+    "rf-2.2",
+    "rf-2.4"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 4,
+  "refresh": "10s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "ds",
+        "label": "Fuente de datos",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {}
+      },
+      {
+        "name": "ds_logs",
+        "label": "Logs",
+        "type": "datasource",
+        "query": "loki",
+        "current": {},
+        "hide": 0,
+        "refresh": 1,
+        "options": [],
+        "regex": "",
+        "includeAll": false,
+        "multi": false
+      },
+      {
+        "name": "origen",
+        "label": "Origen",
+        "description": "Máquina que envía las métricas (etiqueta origen de Alloy, M2_ORIGEN).",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${ds}"
+        },
+        "query": {
+          "query": "label_values(m2_http_requests_total{modulo=\"m2\"}, origen)",
+          "refId": "origen"
+        },
+        "definition": "label_values(m2_http_requests_total{modulo=\"m2\"}, origen)",
+        "refresh": 2,
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": true,
+        "sort": 1,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": []
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "row",
+      "title": "Métricas del módulo M2",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Tráfico y errores (pedidos/s por código HTTP)",
+      "description": "Pedidos por segundo a /api/v1/direcciones y /api/v1/geocodificacion, por código HTTP. Se cuenta en src/observability/metrics.ts:207 (httpMetricsMiddleware, registrado en src/app.ts:26).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${ds}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (status_code) (rate(m2_http_requests_total{modulo=\"m2\", origen=~\"$origen\", route=~\"/api/v1/(direcciones|geocodificacion).*\"}[$__rate_interval]))",
+          "legendFormat": "{{status_code}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Latencia p95 por ruta",
+      "description": "Percentil 95 de duración por ruta de RF-2.2. Se mide en src/observability/metrics.ts:208 (mismo middleware).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${ds}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1.8
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, route) (rate(m2_http_request_duration_seconds_bucket{modulo=\"m2\", origen=~\"$origen\", route=~\"/api/v1/(direcciones|geocodificacion).*\", route!~\"unmatched|/__stubs.*|/metrics\"}[$__rate_interval])))",
+          "legendFormat": "{{route}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "state-timeline",
+      "title": "Estado de las dependencias de M2",
+      "description": "Circuit breakers de M2 (postgres, redis, m1, soporte, m6): 0 cerrado (normal), 1 semiabierto, 2 abierto, 3 aislado. Se actualiza en src/observability/metrics.ts:217, llamado desde src/resilience/policies.ts.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${ds}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 1
+      },
+      "options": {
+        "showValue": "auto",
+        "mergeValues": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "closed",
+                  "color": "green",
+                  "index": 0
+                },
+                "1": {
+                  "text": "half_open",
+                  "color": "yellow",
+                  "index": 1
+                },
+                "2": {
+                  "text": "open",
+                  "color": "red",
+                  "index": 2
+                },
+                "3": {
+                  "text": "isolated",
+                  "color": "purple",
+                  "index": 3
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 2
+              },
+              {
+                "color": "purple",
+                "value": 3
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (dependency) (m2_circuit_state{modulo=\"m2\", origen=~\"$origen\", state=\"half_open\"}) * 1 + max by (dependency) (m2_circuit_state{modulo=\"m2\", origen=~\"$origen\", state=\"open\"}) * 2 + max by (dependency) (m2_circuit_state{modulo=\"m2\", origen=~\"$origen\", state=\"isolated\"}) * 3",
+          "legendFormat": "{{dependency}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Pedidos por réplica (alta disponibilidad)",
+      "description": "Pedidos de RF-2.2 que atendió cada réplica (m2-api-1 y m2-api-2). Si se apaga una, la otra toma todo.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${ds}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (instance) (rate(m2_http_requests_total{modulo=\"m2\", origen=~\"$origen\", route!~\"/metrics|/health.*\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}}"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "RF-2.2 Direcciones frecuentes",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 16
+      },
+      "panels": []
+    },
+    {
+      "id": 28,
+      "type": "timeseries",
+      "title": "1. Requerimiento: acumulado de operaciones sobre favoritas",
+      "description": "Contador acumulado (Counter de prom-client): nunca baja, sube 1 por cada alta, edición o baja. Definido en src/observability/metrics.ts:62; aumenta en metrics.ts:143 (.inc) llamado desde src/direcciones/service.ts:68 (ok/replay) y :71 (rechazos). La línea \"viajes registrados (dirección frecuente)\" es m2_direcciones_viajes_recientes_total{resultado=\"nuevo\"}: sube 1 por cada viaje terminado que M2 guarda (src/direcciones/service.ts:189, metrics.ts:160); con esos usos el front elige la Dirección frecuente.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${ds}"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 17
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "viajes registrados (dirección frecuente)"
+            },
+            "properties": [
+              {
+                "id": "custom.lineWidth",
+                "value": 3
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "viajes"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (operacion) (m2_direcciones_operaciones_total{modulo=\"m2\", origen=~\"$origen\"})",
+          "legendFormat": "{{operacion}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(m2_direcciones_operaciones_total{modulo=\"m2\", origen=~\"$origen\"})",
+          "legendFormat": "total"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(m2_direcciones_viajes_recientes_total{modulo=\"m2\", origen=~\"$origen\", resultado=\"nuevo\"})",
+          "legendFormat": "viajes registrados (dirección frecuente)"
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "2. Direcciones frecuentes: viajes que suman usos",
+      "description": "Cada viaje terminado que llega de M6 suma un uso a su origen y a su destino; la dirección con más usos es la \"Dirección frecuente\" del front. nuevo = el viaje se guardó y sumó usos; duplicado = el mismo viaje llegó otra vez y no se contó dos veces. Métrica m2_direcciones_viajes_recientes_total: definida en src/observability/metrics.ts:97, aumenta en metrics.ts:160, la llama src/direcciones/service.ts:188-189.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${ds}"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 17
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (via, resultado) (increase(m2_direcciones_viajes_recientes_total{modulo=\"m2\", origen=~\"$origen\"}[$__rate_interval]))",
+          "legendFormat": "{{via}} · {{resultado}}"
+        }
+      ]
+    },
+    {
+      "id": 40,
+      "type": "logs",
+      "title": "3. Logs del RF-2.2 (worker de M2)",
+      "datasource": {
+        "type": "loki",
+        "uid": "${ds_logs}"
+      },
+      "description": "Eventos del RF-2.2 que escribe el worker de M2 (JSON de pino), leídos de Docker por el Alloy del RF-2.2 y guardados en Loki: message_processed = procesó un viaje terminado de M6 (src/messaging/broker.ts:48); message_retry / message_dead_letter = un viaje falló y se reintenta o va a la DLQ (broker.ts:55); outbox_published = salió el aviso FavoriteAddressChanged.v1 hacia M8 (src/worker.ts:42).",
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 26
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "${ds_logs}"
+          },
+          "expr": "{job=\"m2-rf22\"}",
+          "queryType": "range"
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "type": "row",
+      "title": "Pruebas de carga (k6)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 36
+      },
+      "panels": []
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "4. k6: latencia p95 de la prueba de carga",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${ds}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 37
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (testid, name) (k6_http_req_duration_p95{modulo=\"m2\", origen=~\"$origen\", name!=\"setup\"})",
+          "legendFormat": "{{testid}} {{name}}"
+        }
+      ],
+      "description": "Latencia p95 por pedido vista desde k6."
+    }
+  ],
+  "id": null
+}

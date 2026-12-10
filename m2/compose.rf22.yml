@@ -1,0 +1,123 @@
+# RF-2.2 Direcciones frecuentes · métricas en Grafana sobre el STACK INTEGRADO (compose de la raíz).
+# Solo AGREGA servicios; no cambia ninguno de los que ya existen.
+#
+#   m2-alloy-rf22       lee las métricas de m2-api-1, m2-api-2 y m2-worker, deja solo las de RF-2.2
+#                       y las manda a tu Grafana Cloud y al Prometheus local
+#   m2-prometheus-rf22  guarda las métricas en tu compu (anda sin internet)
+#   m2-loki-rf22        guarda los logs del RF-2.2 (eventos del worker de M2) en tu compu
+#   m2-grafana-rf22     tablero "M2 · RF-2.2 Direcciones frecuentes" en http://localhost:3002
+#   k6-rf22             prueba de carga de RF-2.2 contra los módulos reales (perfil k6)
+#
+# Se usa DESDE LA RAÍZ del repo (las rutas de abajo son relativas a la raíz):
+#   docker compose --env-file .env -f docker-compose.yml -f m2/compose.rf22.yml up -d --build
+#   docker compose --env-file .env -f docker-compose.yml -f m2/compose.rf22.yml run --rm k6-rf22
+#
+# Grafana Cloud (opcional), en el .env de la raíz:
+#   GRAFANA_CLOUD_RF22_PROM_URL, GRAFANA_CLOUD_RF22_PROM_USER, GRAFANA_CLOUD_RF22_API_KEY   (métricas)
+#   GRAFANA_CLOUD_RF22_LOKI_URL, GRAFANA_CLOUD_RF22_LOKI_USER                              (logs, misma API key)
+# Sin esas variables todo funciona igual y se ve en el Grafana local.
+
+services:
+  m2-alloy-rf22:
+    image: grafana/alloy:v1.9.0
+    container_name: m2-alloy-rf22
+    restart: unless-stopped
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    environment:
+      GRAFANA_CLOUD_RF22_PROM_URL: ${GRAFANA_CLOUD_RF22_PROM_URL:-}
+      GRAFANA_CLOUD_RF22_PROM_USER: ${GRAFANA_CLOUD_RF22_PROM_USER:-}
+      GRAFANA_CLOUD_RF22_API_KEY: ${GRAFANA_CLOUD_RF22_API_KEY:-}
+      GRAFANA_CLOUD_RF22_LOKI_URL: ${GRAFANA_CLOUD_RF22_LOKI_URL:-}
+      GRAFANA_CLOUD_RF22_LOKI_USER: ${GRAFANA_CLOUD_RF22_LOKI_USER:-}
+      M2_ORIGEN: ${M2_ORIGEN:-}
+    volumes:
+      - ./m2/observability/rf22/config.alloy:/etc/alloy/config.alloy:ro
+      - m2_rf22_alloy_data:/var/lib/alloy/data
+      # Solo lectura: Alloy lee de Docker los logs de m2-api-1, m2-api-2 y m2-worker.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - "127.0.0.1:12347:12345"
+    networks: [default, reservas-network]
+    depends_on:
+      - m2-prometheus-rf22
+      - m2-loki-rf22
+
+  m2-loki-rf22:
+    image: grafana/loki:3.4.2
+    container_name: m2-loki-rf22
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/config.yaml"]
+    volumes:
+      - ./m2/observability/rf22/loki.yaml:/etc/loki/config.yaml:ro
+      - m2_rf22_loki_data:/loki
+    ports:
+      - "127.0.0.1:3103:3100"
+    networks: [default]
+
+  m2-prometheus-rf22:
+    image: prom/prometheus:v2.53.0
+    container_name: m2-prometheus-rf22
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-remote-write-receiver
+    volumes:
+      - ./m2/observability/rf22/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - m2_rf22_prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:59092:9090"
+    networks: [default]
+
+  # Acceso anónimo de solo lectura; para editar: usuario admin, contraseña admin.
+  m2-grafana-rf22:
+    image: grafana/grafana:11.6.0
+    container_name: m2-grafana-rf22
+    restart: unless-stopped
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_RF22_ADMIN_PASSWORD:-admin}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/rf22-dashboard.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ./m2/observability/rf22/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./m2/observability/rf22/grafana/rf22-dashboard.json:/var/lib/grafana/dashboards/rf22-dashboard.json:ro
+      - m2_rf22_grafana_data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3002:3000"
+    networks: [default]
+    depends_on:
+      - m2-prometheus-rf22
+      - m2-loki-rf22
+
+  # Prueba de carga de RF-2.2 con usuarios reales de M1, a través del gateway de M2.
+  k6-rf22:
+    image: grafana/k6:1.0.0
+    profiles: ["k6"]
+    command: ["run", "/scripts/rf22-integrado.js"]
+    environment:
+      M2_URL: http://m2-gateway:3000
+      M1_URL: http://m1-identidad-acceso:3001
+      K6_OUT: experimental-prometheus-rw
+      K6_PROMETHEUS_RW_SERVER_URL: http://m2-alloy-rf22:9999/api/v1/metrics/write
+      K6_PROMETHEUS_RW_TREND_STATS: "p(95),p(99),avg,max"
+      K6_PROMETHEUS_RW_STALE_MARKERS: "true"
+    volumes:
+      - ./m2/load/k6:/scripts:ro
+    networks: [default, reservas-network]
+    depends_on:
+      - m2-alloy-rf22
+
+volumes:
+  m2_rf22_alloy_data:
+  m2_rf22_prometheus_data:
+  m2_rf22_loki_data:
+  m2_rf22_grafana_data:

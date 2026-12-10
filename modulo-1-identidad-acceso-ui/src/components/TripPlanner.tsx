@@ -38,7 +38,7 @@ function AddressField({ id, label, icon: Icon, place, picking, disabled, onSelec
   const pending = useRef<AbortController | null>(null)
   const typingTimer = useRef<number | undefined>(undefined)
   // RF-2.2: favoritas y recientes del cliente para este campo (M2).
-  const misLugares = useMisLugares(id)
+  const misLugares = useMisLugares(id, place)
   const [focused, setFocused] = useState(false)
   const [saving, setSaving] = useState(false)
 
